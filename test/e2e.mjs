@@ -21,13 +21,13 @@ import { Readable } from 'node:stream';
 // Windows 上本包位于 <profile>/node_modules/dsh-linksub-usage/，cordis 就在同级。
 const ENGINE_NODE_MODULES = [
 	process.env.ENGINE_NODE_MODULES,
-	'/data/user/0/com.dsh.android/files/engine/node_modules',
+	'<DSH engine>/node_modules',
 	fileURLToPath(new URL('../node_modules', import.meta.url)),
 ].filter(Boolean).find((d) => fs.existsSync(d));
 if (ENGINE_NODE_MODULES === undefined) {
 	throw new Error('找不到引擎 node_modules：设 ENGINE_NODE_MODULES 环境变量指向引擎的 node_modules 目录');
 }
-// Windows 上传进来的绝对路径（D:\…）不能直接 import，必须转成 file:// URL。
+// Windows 上传进来的绝对路径（本机绝对路径）不能直接 import，必须转成 file:// URL。
 const CORDIS = pathToFileURL(path.join(ENGINE_NODE_MODULES, '@deepseek-ai/cordis/lib/index.js')).href;
 const TMP_HOME = path.join(os.tmpdir(), 'linksub-test-' + process.pid);
 process.env.DSH_HOME = TMP_HOME;

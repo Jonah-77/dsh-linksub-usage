@@ -17,7 +17,7 @@ const selfDir = fileURLToPath(new URL('..', import.meta.url));
 // Windows 上本包位于 <profile>/node_modules/dsh-linksub-usage/，cordis 就在同级。
 const ENGINE_NODE_MODULES = [
 	process.env.ENGINE_NODE_MODULES,
-	'/data/user/0/com.dsh.android/files/engine/node_modules',
+	'<DSH engine>/node_modules',
 	fileURLToPath(new URL('../node_modules', import.meta.url)),
 ].filter(Boolean).find((d) => fs.existsSync(d));
 if (ENGINE_NODE_MODULES === undefined) {

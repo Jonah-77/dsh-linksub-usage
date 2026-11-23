@@ -3,7 +3,7 @@
  * 跑法：LS_TOKEN=<系统访问令牌> node test/live-check.mjs
  * 只打印摘要，不打印任何密码或令牌。
  */
-process.env.DSH_HOME = process.env.DSH_HOME || '/data/user/0/com.dsh.android/files/home/.dsh';
+process.env.DSH_HOME = process.env.DSH_HOME || '<DSH_HOME>';
 const plugin = await import('../lib/index.js');
 
 const routes = [];
