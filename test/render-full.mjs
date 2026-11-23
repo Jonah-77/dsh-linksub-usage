@@ -75,11 +75,16 @@ function withHourBuckets(snapshot) {
     source: 'site',
     fetchedAt: Date.now(),
     groups: [
-      { group: '国模特惠', ratio: 0.02, note: '', source: 'site' },
-      { group: 'deepseek（纯血号池）', ratio: 0.14, note: '', source: 'site' },
-      { group: '破甲分组', ratio: 0.2, note: '缓存优化测试', source: 'site' },
-      { group: 'grok', ratio: 0.3, note: '便宜', source: 'site' },
-      { group: 'default', ratio: 1, note: 'User group', source: 'default' },
+      { group: '国模特惠', ratio: 0.02, note: '', source: 'site', models: [
+        { name: 'deepseek-v4.1-flash', groupRatio: 0.02, inputPrice: 0.02, outputPrice: 0.08, ratio: 0.5, completionRatio: 0.4, quotaType: 0 },
+      ] },
+      { group: 'deepseek（纯血号池）', ratio: 0.14, note: '', source: 'site', models: [] },
+      { group: '破甲分组', ratio: 0.2, note: '缓存优化测试', source: 'site', models: [
+        { name: 'gpt-5', groupRatio: 0.2, inputPrice: 0.6, outputPrice: 3, ratio: 1, completionRatio: null, quotaType: 0 },
+        { name: 'grok-4.6', groupRatio: 0.2, inputPrice: null, outputPrice: null, price: 0.3, quotaType: 1 },
+      ] },
+      { group: 'grok', ratio: 0.3, note: '便宜', source: 'site', models: [] },
+      { group: 'default', ratio: 1, note: 'User group', source: 'default', models: [] },
     ],
   };
   const hours = [];
@@ -171,11 +176,15 @@ const missing = mustHave.filter((k) => !content.some((x) => String(x).includes(k
 console.log('\n=== 必需卡片 ===');
 console.log(missing.length === 0 ? '✅ 全部存在: ' + mustHave.join(', ') : '❌ 缺失: ' + missing.join(', '));
 
-// 分组倍率必须真的渲染成文本，且这几个基准值一个都不能少：
-// ×0.02 国模特惠 / ×0.14 纯血号池 / ×0.2 破甲分组 / ×1 default。
-const ratioMust = ['groupRatioCard','groupRatio','×0.02','×0.14','×0.2','×0.3','×1'];
-const ratioMissing = ratioMust.filter((k) => !content.some((x) => String(x).includes(k)));
-console.log('\n=== 分组倍率渲染 ===');
-console.log(ratioMissing.length === 0 ? '✅ 全部分组倍率可见: ' + ratioMust.join(', ') : '❌ 缺失: ' + ratioMissing.join(', '));
+// 分组倍率已默认收进「新建密钥」面板，主界面不再常驻，故不再断言其倍率文本可见。
+const featureMust = ['redeem', 'redeemSubmit', 'tokenManage', 'tokenCreate', 'tokenShowKey', 'tokenDisable', 'tokenDelete'];
+const featureMissing = featureMust.filter((k) => !content.some((x) => String(x).includes(k)));
+console.log('\n=== 折叠入口 / 密钥管理渲染 ===');
+console.log(featureMissing.length === 0 ? '✅ 全部可见: ' + featureMust.join(', ') : '❌ 缺失: ' + featureMissing.join(', '));
+// 默认折叠时这些不应出现（模型资费已合进「新建密钥」面板，随面板收起；兑换码已改为常驻展开）。
+const shouldBeHidden = ['groupExpand', 'modelFees'];
+const leaked = shouldBeHidden.filter((k) => content.some((x) => String(x).includes(k)));
+console.log('\n=== 默认折叠确认 ===');
+console.log(leaked.length === 0 ? '✅ 次要面板均已收起' : '❌ 仍然展开: ' + leaked.join(', '));
 
-process.exit(bad.length === 0 && missing.length === 0 && ratioMissing.length === 0 ? 0 : 1);
+process.exit(bad.length === 0 && missing.length === 0 && leaked.length === 0 && featureMissing.length === 0 ? 0 : 1);

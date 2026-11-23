@@ -38,12 +38,20 @@ const TOKEN = 'nap_fake_token_for_offline_test_only';
 /** 脱敏后应该长这样：前 4 + … + 后 4。 */
 const TOKEN_HINT = TOKEN.slice(0, 4) + '…' + TOKEN.slice(-4);
 const calls = [];
+const redeemCalls = [];
+const tokenWrites = [];
+/** 收集请求体（兑换码 POST 用）。 */
+const readAll = (req) => new Promise((resolve) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+});
 let rejectAuth = false, breakTopups = false, breakPricing = false;
 const dataQueries = [];
 const now = Math.floor(Date.now() / 1000);
 const todayLocal = (() => { const d = new Date(); d.setHours(0,0,0,0); return Math.floor(d.getTime()/1000); })();
 
-const upstream = http.createServer((req, res) => {
+const upstream = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   calls.push({ method: req.method, path: url.pathname, auth: req.headers.authorization ?? '' });
   const send = (s, p) => { res.writeHead(s, {'content-type':'application/json'}); res.end(JSON.stringify(p)); };
@@ -72,9 +80,41 @@ const upstream = http.createServer((req, res) => {
   if (url.pathname === '/api/pricing') {
     if (breakPricing) return send(500,{success:false,message:'internal error'});
     return send(200,{success:true,pricing_version:'test',
-    data:[{model_name:'gpt-5',model_ratio:1,enable_groups:['破甲分组']}],
+    data:[
+      {model_name:'gpt-5',model_ratio:1,enable_groups:['破甲分组'],billing_mode:'tiered_expr',billing_expr:'tier("base", p * 3 + c * 15)'},
+      {model_name:'deepseek-v4.1-flash',model_ratio:0.5,completion_ratio:0.4,quota_type:0,enable_group:['破甲分组','国模特惠'],billing_mode:'tiered_expr',billing_expr:'tier("base", p * 1 + c * 4 + cr * 0.02)'},
+      {model_name:'grok-4.6',model_price:0.3,quota_type:1,enable_groups:['grok']},
+      {model_name:'deepseek-hs-test',model_ratio:37.5,enable_groups:['grok'],billing_mode:'tiered_expr',
+       billing_expr:'(tier("base", p * 2 + c * 8 + cr * 0.04)) * (hour("Asia/Shanghai") >= 18 || hour("Asia/Shanghai") < 9 ? 0.5 : 1)'},
+    ],
     group_ratio:{'国模特惠':0.02,'deepseek（纯血号池）':0.14,'破甲分组':0.2,'grok':0.3},
     usable_group:{'default':'User group','破甲分组':'缓存优化测试','国模特惠':''}});
+  }
+  // 性能数据（性价比依据）。
+  if (url.pathname === '/api/perf-metrics/summary') {
+    return send(200,{success:true,data:{summary:{},models:[
+      {model_name:'deepseek-v4.1-flash',avg_latency_ms:8387,success_rate:99.95,avg_tps:185.42},
+      {model_name:'gpt-5',avg_latency_ms:2100,success_rate:98.5,avg_tps:60},
+    ]}});
+  }
+  // 令牌管理：列表 / 完整 key / 新增 / 启禁 / 删除。
+  if (url.pathname === '/api/token/' && req.method === 'POST') {
+    tokenWrites.push({op:'create', body:JSON.parse(await readAll(req))});
+    return send(200,{success:true,message:'创建成功',data:{}});
+  }
+  if (url.pathname === '/api/token/' && req.method === 'PUT') {
+    tokenWrites.push({op:'update', body:JSON.parse(await readAll(req))});
+    return send(200,{success:true,message:'更新成功',data:{}});
+  }
+  const keyMatch = url.pathname.match(/^\/api\/token\/(\d+)\/key$/);
+  if (keyMatch && req.method === 'POST') {
+    tokenWrites.push({op:'key', id:keyMatch[1]});
+    return send(200,{success:true,data:{key:'sk-FULL-' + keyMatch[1] + '-secret'}});
+  }
+  const delMatch = url.pathname.match(/^\/api\/token\/(\d+)$/);
+  if (delMatch && req.method === 'DELETE') {
+    tokenWrites.push({op:'delete', id:delMatch[1]});
+    return send(200,{success:true,message:'删除成功',data:{}});
   }
   if (url.pathname === '/api/token/') return send(200,{success:true,data:{page:1,page_size:100,total:2,items:[
     {id:1430,name:'国模？',key:'abcd****wxyz',used_quota:166216,remain_quota:-166216,unlimited_quota:true,status:1,expired_time:-1,group:'国模特惠'},
@@ -82,6 +122,13 @@ const upstream = http.createServer((req, res) => {
   if (url.pathname === '/api/user/topup/self') {
     if (breakTopups) return send(500,{success:false,message:'服务器内部错误'});
     return send(200,{success:true,data:{page:1,page_size:20,total:1,items:[{id:7,amount:5000000,money:10,trade_no:'T7',create_time:now-259200,status:'success'}]}});
+  }
+  // 兑换码：POST /api/user/topup，body {key}。成功 message 为空，失败给一句人话。
+  if (url.pathname === '/api/user/topup' && req.method === 'POST') {
+    let body = {}; try { body = JSON.parse((await readAll(req)) || '{}'); } catch {}
+    redeemCalls.push({ key: String(body?.key ?? ''), auth: req.headers.authorization ?? '' });
+    if (body?.key === 'BADCODE') return send(200,{success:false,message:'兑换码无效或已被使用'});
+    return send(200,{success:true,message:'',data:{}});
   }
   return send(404,{success:false,message:'no such route'});
 });
@@ -177,6 +224,42 @@ check('分组倍率数值与备注（破甲 0.2 / 纯血号池 0.14）', ()=>{
   assert.equal(ds.ratio,0.14);
   assert.equal(d.groupRatios.groups.find(g=>g.group==='default').source,'default');
 });
+check('分组包含模型：从 pricing.data 反查 enable_group，带资费', ()=>{
+  const po = d.groupRatios.groups.find(g=>g.group==='破甲分组');
+  const names = po.models.map(m=>m.name).sort();
+  assert.deepEqual(names,['deepseek-v4.1-flash','gpt-5']);
+  const ds = po.models.find(m=>m.name==='deepseek-v4.1-flash');
+  assert.equal(ds.ratio,0.5); assert.equal(ds.completionRatio,0.4); assert.equal(ds.quotaType,0);
+  const grok = d.groupRatios.groups.find(g=>g.group==='grok').models;
+  const plain = grok.find(m=>m.name==='grok-4.6');
+  assert.equal(plain.price,0.3); assert.equal(plain.quotaType,1);
+  // 时段计价模型：按用户要求只按峰时全价显示，不解析谷时半价。
+  const timed = grok.find(m=>m.name==='deepseek-hs-test');
+  assert.ok(timed, '时段模型要在');
+  assert.equal(timed.period,null);
+  assert.equal(timed.offPeakInput,undefined);
+  // grok 组倍率 0.3，p=2/c=8 → 峰 输入0.6/输出2.4（不乘0.5）
+  assert.ok(Math.abs(timed.inputPrice-0.6)<1e-9, `峰输入=${timed.inputPrice}`);
+  assert.ok(Math.abs(timed.outputPrice-2.4)<1e-9, `峰输出=${timed.outputPrice}`);
+  // default 组站点没列，也没模型声明属于它 → 空数组，不猜。
+  assert.deepEqual(d.groupRatios.groups.find(g=>g.group==='default').models,[]);
+});
+check('模型按分组算输入/输出价（p/c系数 × 组倍率）', ()=>{
+  const po = d.groupRatios.groups.find(g=>g.group==='破甲分组');
+  const ds = po.models.find(m=>m.name==='deepseek-v4.1-flash');
+  assert.equal(ds.bill.input,1); assert.equal(ds.bill.output,4); assert.equal(ds.bill.cache,0.02);
+  assert.match(ds.bill.expr,/p \* 1/);
+  assert.equal(ds.perf.latencyMs,8387); assert.equal(ds.perf.successRate,99.95); assert.equal(ds.perf.tps,185.42);
+  // 破甲分组倍率 0.2，p=1/c=4 → 输入 0.2、输出 0.8（与面板 /pricing 同算法）
+  assert.equal(ds.groupRatio,0.2);
+  assert.ok(Math.abs(ds.inputPrice-0.2)<1e-9, `inputPrice=${ds.inputPrice}`);
+  assert.ok(Math.abs(ds.outputPrice-0.8)<1e-9, `outputPrice=${ds.outputPrice}`);
+  const gpt = po.models.find(m=>m.name==='gpt-5');
+  assert.equal(gpt.bill.input,3); assert.equal(gpt.perf.latencyMs,2100);
+  assert.ok(Math.abs(gpt.inputPrice-0.6)<1e-9); // 3 × 0.2
+  const grok = d.groupRatios.groups.find(g=>g.group==='grok').models[0];
+  assert.equal(grok.perf,null); // 无性能数据就是 null
+});
 check('⑨ data/self 带了时间参数', ()=>{ assert.ok(dataQueries.length>0); assert.ok(dataQueries.every(q=>q.includes('start_timestamp=')&&q.includes('end_timestamp=')), JSON.stringify(dataQueries)); });
 // 默认范围是 1 天 → 24 个整点格（上游只给 2 个今天的小时，其余补 0）。
 check('④ 按小时补齐 24 格', ()=>{ assert.equal(d.usage.bucket,'hour'); assert.equal(d.usage.days.length,24); assert.equal(d.usage.today.quota,200000); assert.equal(d.usage.today.count,5); });
@@ -254,6 +337,29 @@ check('/status 带回快照', ()=>{ assert.equal(s1.json.configured,true); asser
 const beforeCached = calls.length;
 await invoke('/data?force=0');
 check('60 秒内命中缓存不打上游', ()=>{ assert.equal(calls.length,beforeCached); });
+
+// ── 兑换码 / 礼品码：POST /redeem → 上游 POST /api/user/topup body {key} ──
+const redeemOk = await invoke('/redeem',{method:'POST',body:{key:'  GIFT-2026  '}});
+check('兑换码成功：trim 后以 {key} 打到上游且带令牌', ()=>{
+  assert.equal(redeemOk.status,200,JSON.stringify(redeemOk.json));
+  assert.equal(redeemOk.json.ok,true);
+  assert.equal(redeemCalls.length,1);
+  assert.equal(redeemCalls[0].key,'GIFT-2026');
+  assert.equal(redeemCalls[0].auth,'Bearer '+TOKEN);
+});
+const redeemBad = await invoke('/redeem',{method:'POST',body:{key:'BADCODE'}});
+check('兑换码失败：透传上游人话，不谎报成功', ()=>{
+  assert.equal(redeemBad.status,400);
+  assert.equal(redeemBad.json.ok,false);
+  assert.match(String(redeemBad.json.message),/兑换码无效/);
+});
+const redeemEmpty = await invoke('/redeem',{method:'POST',body:{key:'   '}});
+check('兑换码空值：400 且不打上游', ()=>{
+  assert.equal(redeemEmpty.status,400);
+  assert.equal(redeemCalls.length,2); // 空值没新增上游调用
+});
+const redeemMethod = await invoke('/redeem');
+check('GET /redeem 返回 405', ()=>{ assert.equal(redeemMethod.status,405); });
 
 const out = await invoke('/disconnect',{method:'POST'});
 check('清除令牌', ()=>{ assert.equal(out.json.ok,true); assert.equal(fs.existsSync(credFile),false); assert.equal(fs.existsSync(snapFile),false); });

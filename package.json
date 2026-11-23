@@ -1,7 +1,7 @@
 {
   "name": "dsh-linksub-usage",
   "version": "1.0.0",
-  "description": "DeepSeek Harness 桌面版插件：在设置页查看 linksub.fun（New API）的余额、用量、令牌与分组计费倍率。",
+  "description": "DeepSeek Harness 桌面版插件：在设置页查看 linksub.fun（New API）的余额、用量、令牌、分组计费倍率与每组包含的模型/资费，并可使用兑换码充值。",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
