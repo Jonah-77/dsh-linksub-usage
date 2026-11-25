@@ -103,7 +103,7 @@ const upstream = http.createServer(async (req, res) => {
     return send(200,{success:true,message:'创建成功',data:{}});
   }
   if (url.pathname === '/api/token/' && req.method === 'PUT') {
-    tokenWrites.push({op:'update', body:JSON.parse(await readAll(req))});
+    tokenWrites.push({op:'update', query:url.search, body:JSON.parse(await readAll(req))});
     return send(200,{success:true,message:'更新成功',data:{}});
   }
   const keyMatch = url.pathname.match(/^\/api\/token\/(\d+)\/key$/);
@@ -360,6 +360,22 @@ check('兑换码空值：400 且不打上游', ()=>{
 });
 const redeemMethod = await invoke('/redeem');
 check('GET /redeem 返回 405', ()=>{ assert.equal(redeemMethod.status,405); });
+
+// ── 密钥管理：启禁 / 删除的回归（曾出现禁用/删除无响应的问题）──
+const tupd = await invoke('/token-update',{method:'POST',body:{id:1430,status:2}});
+check('禁用密钥：接口成功', ()=>{ assert.equal(tupd.status,200); assert.equal(tupd.json.ok,true); });
+const updWrite = tokenWrites.find(w=>w.op==='update');
+check('禁用密钥：PUT 带 status_only=1（否则上游只回 success 但不改状态）', ()=>{
+  assert.ok(updWrite, '没有发出 update 请求');
+  assert.match(String(updWrite.query), /status_only=1/);
+  assert.equal(updWrite.body.status, 2);
+  assert.equal(updWrite.body.id, 1430);
+});
+const tdel = await invoke('/token-delete',{method:'POST',body:{id:1430}});
+check('删除密钥：接口成功且真的打了上游 DELETE', ()=>{
+  assert.equal(tdel.status,200); assert.equal(tdel.json.ok,true);
+  assert.ok(tokenWrites.some(w=>w.op==='delete' && String(w.id)==='1430'), '没有发出 DELETE 请求');
+});
 
 const out = await invoke('/disconnect',{method:'POST'});
 check('清除令牌', ()=>{ assert.equal(out.json.ok,true); assert.equal(fs.existsSync(credFile),false); assert.equal(fs.existsSync(snapFile),false); });
