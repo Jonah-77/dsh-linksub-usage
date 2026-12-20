@@ -69,10 +69,15 @@ const upstream = http.createServer(async (req, res) => {
   if (url.pathname === '/api/data/self') {
     dataQueries.push(url.search);
     if (!url.searchParams.has('start_timestamp')) return send(200,{success:true,data:[]});
-    return send(200,{success:true,data:[
+    const start = Number(url.searchParams.get('start_timestamp'));
+    const end = Number(url.searchParams.get('end_timestamp'));
+    if (end - start >= 7 * 86400) return send(200,{success:false,message:'The time range cannot exceed 7 days'});
+    const rows = [
       {model_name:'deepseek-v4.1-flash',created_at:todayLocal+3600,quota:50000,count:4,token_used:8000},
       {model_name:'gpt-5',created_at:todayLocal+7200,quota:150000,count:1,token_used:3000},
-      {model_name:'deepseek-v4.1-flash',created_at:todayLocal-86400+3600,quota:25000,count:2,token_used:4000}]});
+      {model_name:'deepseek-v4.1-flash',created_at:todayLocal-86400+3600,quota:25000,count:2,token_used:4000},
+      {model_name:'gpt-5',created_at:todayLocal-10*86400+3600,quota:12500,count:1,token_used:2000}];
+    return send(200,{success:true,data:rows.filter(row=>row.created_at>=start&&row.created_at<=end)});
   }
   if (url.pathname === '/api/token') return send(404,{error:{message:'Invalid URL'}});
   // 分组计费倍率在**顶层** group_ratio，不在 data 里；同层还有 usable_group 备注。
@@ -261,6 +266,13 @@ check('模型按分组算输入/输出价（p/c系数 × 组倍率）', ()=>{
   assert.equal(grok.perf,null); // 无性能数据就是 null
 });
 check('⑨ data/self 带了时间参数', ()=>{ assert.ok(dataQueries.length>0); assert.ok(dataQueries.every(q=>q.includes('start_timestamp=')&&q.includes('end_timestamp=')), JSON.stringify(dataQueries)); });
+check('⑨ 30 天用量按上游限制拆成多个≤7天请求', ()=>{
+  assert.ok(dataQueries.length>1, JSON.stringify(dataQueries));
+  for (const q of dataQueries) {
+    const p = new URLSearchParams(q);
+    assert.ok(Number(p.get('end_timestamp'))-Number(p.get('start_timestamp'))<7*86400, q);
+  }
+});
 // 默认范围是 1 天 → 24 个整点格（上游只给 2 个今天的小时，其余补 0）。
 check('④ 按小时补齐 24 格', ()=>{ assert.equal(d.usage.bucket,'hour'); assert.equal(d.usage.days.length,24); assert.equal(d.usage.today.quota,200000); assert.equal(d.usage.today.count,5); });
 check('④ 今天用本地日期', ()=>{ const dn=new Date(); const l=`${dn.getFullYear()}-${String(dn.getMonth()+1).padStart(2,'0')}-${String(dn.getDate()).padStart(2,'0')}`; assert.equal(d.usage.today.day,l); });
@@ -299,6 +311,11 @@ check('⑥ 30 天档能看到只有 1 天前的用量，1 天档看不到', ()=>
   assert.equal(hasYesterday(r30),true,'30 天档应包含昨天用量');
   assert.equal(hasYesterday(r7),true,'7 天档应包含昨天用量');
   assert.equal(hasYesterday(r1),false,'1 天档不应包含昨天用量');
+});
+check('⑥ 分段合并后 30 天档包含 10 天前用量，7 天档不包含', ()=>{
+  const hasOld = (r)=>r.json.data.usage.days.some(x=>x.quota===12500);
+  assert.equal(hasOld(r30),true,'30 天档应包含 10 天前用量');
+  assert.equal(hasOld(r7),false,'7 天档不应包含 10 天前用量');
 });
 
 const selfBefore = calls.filter(c=>c.path==='/api/user/self').length;
