@@ -1,7 +1,7 @@
 {
   "name": "dsh-linksub-usage",
-  "version": "1.0.0",
-  "description": "DeepSeek Harness 桌面版插件：在设置页查看 linksub.fun（New API）的余额、用量、令牌、分组计费倍率与每组包含的模型/资费，并可使用兑换码充值。",
+  "version": "1.0.1-local.6",
+  "description": "DeepSeek Harness 网页/电脑端与 dsh-go 原生单页用量看板：默认近 1 天，支持趋势、分组资费、只读令牌、账户连接/断开和兑换码。",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
@@ -24,8 +24,39 @@
       "platform": "web"
     }
   },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "LinkSub 用量", "en": "LinkSub Usage" },
+    "icon": "chart",
+    "minApp": "2.2.0",
+    "contributes": {
+      "panels": [
+        {
+          "id": "linksub-usage",
+          "title": { "zh": "LinkSub 用量", "en": "LinkSub Usage" },
+          "icon": "chart",
+          "placement": ["session.tab", "features", "plugin"]
+        }
+      ],
+      "settings.items": [
+        {
+          "id": "linksub-usage-settings",
+          "group": "plugins",
+          "kind": "panel",
+          "label": { "zh": "LinkSub 用量", "en": "LinkSub Usage" },
+          "subtitle": { "zh": "余额与用量", "en": "Balance and usage" },
+          "icon": "chart",
+          "panel": "linksub-usage"
+        }
+      ]
+    }
+  },
   "license": "MIT",
   "private": true,
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0",
+    "node": ">=22.12.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/Jonah-77/dsh-linksub-usage.git"
@@ -39,6 +70,7 @@
     "bundle"
   ],
   "scripts": {
-    "test": "node test/bundle-check.mjs && node test/e2e.mjs && node test/token-mode.mjs && node test/render-full.mjs"
+    "test": "node --check lib/index.js && node --check lib/client.js && node --check lib/native.js && node --check lib/native-data.js && node --check lib/snapshot-error.js && node test/bundle-check.mjs && node test/security.mjs && node test/native.mjs && node test/native-data.mjs && node test/runtime.mjs && node test/commit.mjs && node test/e2e.mjs && node test/token-mode.mjs && node test/render-full.mjs",
+    "test:security": "node test/security.mjs"
   }
 }

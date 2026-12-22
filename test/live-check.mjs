@@ -9,7 +9,6 @@ const plugin = await import('../lib/index.js');
 const routes = [];
 const ctx = {
   webServer: { register: (r) => { routes.push(r); return () => {}; } },
-  get: () => ({ requestRejection: () => undefined }),
   effect: (fn) => fn(),
   logger: { info: (...a) => console.log('[info]', ...a), warn: (...a) => console.log('[warn]', ...a) },
 };
@@ -24,7 +23,7 @@ async function call(path, { method = 'GET', body } = {}) {
   const req = Object.assign(new Readable({ read() { if (sent) { this.push(null); return; } sent = true; this.push(bytes); this.push(null); } }), { method, url: '/api/dsh-linksub' + path, headers: {} });
   let status = 0, json;
   const res = { writeHead: (c) => { status = c; return res; }, end: (t) => { json = t === undefined ? undefined : JSON.parse(t); } };
-  await routes[0].handler(req, res);
+  await routes[0].handler(req, res, { principal: { kind: 'owner' } });
   return { status, json };
 }
 

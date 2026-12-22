@@ -25,6 +25,8 @@ if (ENGINE_NODE_MODULES === undefined) {
 }
 const ENGINE = ENGINE_NODE_MODULES;
 const yaml = (await import(pathToFileURL(path.join(ENGINE, 'js-yaml/index.js')).href)).default;
+const semver = createRequire(path.join(ENGINE, 'package.json'))('semver');
+const DSH_ENGINE_RANGE = '>=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0';
 
 // 手机上插件整包落在 $DSH_HOME/linksub-usage；Windows 上它是 <profile>/node_modules 里的包，直接验自身。
 const homeCopy = process.env.DSH_HOME + '/linksub-usage';
@@ -32,7 +34,23 @@ const dir = fs.existsSync(path.join(homeCopy, 'package.json')) ? homeCopy : self
 const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
 
 assert.ok(pkg.dsh?.bundle?.patch, '缺少 dsh.bundle.patch');
+assert.equal(pkg.version, '1.0.1-local.6');
+assert.equal(pkg.engines?.dsh, DSH_ENGINE_RANGE);
+assert.equal(pkg.engines?.node, '>=22.12.0');
+assert.ok(semver.satisfies('0.2.1-rc.2', pkg.engines.dsh), '应接受旧 0.2.x prerelease');
+assert.ok(semver.satisfies('0.2.9', pkg.engines.dsh), '应接受旧 0.2.x 稳定版');
+assert.ok(semver.satisfies('0.3.0-rc.2', pkg.engines.dsh), '当前 DSH 0.3.0-rc.2 必须被接受');
+assert.ok(semver.satisfies(process.versions.node, pkg.engines.node), '当前 Node 必须被接受');
+assert.equal(semver.satisfies('0.4.0-0', pkg.engines.dsh), false, '不应接受 0.4.0');
+assert.equal(pkg.dsh?.client?.platform, 'web', '必须保留网页/电脑端客户端');
+assert.equal(pkg.dshGo?.contributes?.panels?.[0]?.id, 'linksub-usage', '必须提供原生面板');
+assert.deepEqual(pkg.dshGo?.contributes?.panels?.map((panel) => panel.id), [
+  'linksub-usage',
+], '必须保留单页原生看板，不拆分入口');
+assert.equal(pkg.dshGo?.contributes?.['settings.items']?.[0]?.panel, 'linksub-usage', '原生设置项必须打开同一面板');
 console.log('✓ dsh.bundle.patch =', pkg.dsh.bundle.patch);
+console.log('✓ version =', pkg.version, '；engines =', JSON.stringify(pkg.engines));
+console.log('✓ semver 接受 0.2.1-rc.2 / 0.2.9 / 当前 0.3.0-rc.2 与当前 Node');
 
 const patchPath = path.join(dir, pkg.dsh.bundle.patch);
 assert.ok(fs.existsSync(patchPath), 'patch 文件不存在: ' + patchPath);

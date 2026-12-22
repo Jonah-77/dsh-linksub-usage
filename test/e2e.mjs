@@ -29,10 +29,10 @@ if (ENGINE_NODE_MODULES === undefined) {
 }
 // Windows 上传进来的绝对路径（本机绝对路径）不能直接 import，必须转成 file:// URL。
 const CORDIS = pathToFileURL(path.join(ENGINE_NODE_MODULES, '@deepseek-ai/cordis/lib/index.js')).href;
-const TMP_HOME = path.join(os.tmpdir(), 'linksub-test-' + process.pid);
+const TMP_HOME = process.env.LINKSUB_TEST_HOME || path.join(os.tmpdir(), 'linksub-test-' + process.pid);
 process.env.DSH_HOME = TMP_HOME;
 /** 回退链里的所有域名，测试里一律指向本地模拟服务器。 */
-const SITE_HOSTS = ['https://linksub.fun', 'https://api.linksub.fun', 'http://api.linksub.fun'];
+const SITE_HOSTS = ['https://linksub.fun', 'https://api.linksub.fun'];
 
 const TOKEN = 'nap_fake_token_for_offline_test_only';
 /** 脱敏后应该长这样：前 4 + … + 后 4。 */
@@ -73,8 +73,8 @@ const upstream = http.createServer(async (req, res) => {
     const end = Number(url.searchParams.get('end_timestamp'));
     if (end - start >= 7 * 86400) return send(200,{success:false,message:'The time range cannot exceed 7 days'});
     const rows = [
-      {model_name:'deepseek-v4.1-flash',created_at:todayLocal+3600,quota:50000,count:4,token_used:8000},
-      {model_name:'gpt-5',created_at:todayLocal+7200,quota:150000,count:1,token_used:3000},
+      {model_name:'deepseek-v4.1-flash',created_at:Math.min(now,todayLocal+3600),quota:50000,count:4,token_used:8000},
+      {model_name:'gpt-5',created_at:Math.min(now,todayLocal+7200),quota:150000,count:1,token_used:3000},
       {model_name:'deepseek-v4.1-flash',created_at:todayLocal-86400+3600,quota:25000,count:2,token_used:4000},
       {model_name:'gpt-5',created_at:todayLocal-10*86400+3600,quota:12500,count:1,token_used:2000}];
     return send(200,{success:true,data:rows.filter(row=>row.created_at>=start&&row.created_at<=end)});
@@ -102,7 +102,7 @@ const upstream = http.createServer(async (req, res) => {
       {model_name:'gpt-5',avg_latency_ms:2100,success_rate:98.5,avg_tps:60},
     ]}});
   }
-  // 令牌管理：列表 / 完整 key / 新增 / 启禁 / 删除。
+  // 保留写接口 mock，仅用于断言插件绝不会调用完整 Key 管理。
   if (url.pathname === '/api/token/' && req.method === 'POST') {
     tokenWrites.push({op:'create', body:JSON.parse(await readAll(req))});
     return send(200,{success:true,message:'创建成功',data:{}});
@@ -146,14 +146,12 @@ const port = upstream.address().port;
 const { Service, Context } = await import(CORDIS);
 
 const routes = [];
-let gate = () => undefined;
 class WebServer extends Service { constructor(c){super(c,'webServer')} register(r){routes.push(r);return()=>{}} get host(){return'127.0.0.1'} get protocol(){return'http:'} }
-class Connection extends Service { constructor(c){super(c,'connection')} requestRejection(){return gate()} }
-const root = new Context(); new WebServer(root); new Connection(root);
+const root = new Context(); new WebServer(root);
 
 const plugin = await import('../lib/index.js');
 assert.equal(plugin.name, 'dsh-linksub-usage');
-assert.deepEqual(plugin.inject, ['webServer']);
+assert.deepEqual(plugin.inject, []);
 
 const realFetch = globalThis.fetch;
 globalThis.fetch = (u, i) => {
@@ -161,20 +159,20 @@ globalThis.fetch = (u, i) => {
   for (const host of SITE_HOSTS) {
     if (s.startsWith(host)) return realFetch('http://127.0.0.1:' + port + s.slice(host.length), i);
   }
-  return realFetch(u, i);
+  throw new Error('离线测试拒绝访问未 mock 的地址: ' + s);
 };
 
-const ctx = { webServer: root.webServer, get: k => k==='connection'?root.connection:undefined, effect: f=>f(), logger:{info(){},warn(...a){console.log("[warn]",...a)}} };
+const ctx = { webServer: root.webServer, effect: f=>f(), logger:{info(){},warn(...a){console.log("[warn]",...a)}} };
 plugin.apply(ctx);
 assert.equal(routes.length, 1); assert.equal(routes[0].path, '/api/dsh-linksub');
 
-const invoke = async (p, { method='GET', body } = {}) => {
+const invoke = async (p, { method='GET', body, peer={ principal: { kind: 'owner' } } } = {}) => {
   const bytes = body===undefined?null:Buffer.from(JSON.stringify(body));
   let sent=false;
   const req = Object.assign(new Readable({ read(){ if(sent){this.push(null);return;} sent=true; this.push(bytes); this.push(null); } }), { method, url:'/api/dsh-linksub'+p, headers:{} });
   let status=0, json;
   const res = { writeHead(c){status=c;return res}, end(t){ json = t===undefined?undefined:JSON.parse(t); } };
-  await routes[0].handler(req,res);
+  await routes[0].handler(req,res,peer);
   return { status, json };
 };
 
@@ -192,10 +190,8 @@ check('⑦ 令牌错误不落盘', ()=>{ assert.equal(fs.existsSync(credFile),fa
 const empty = await invoke('/token',{method:'POST',body:{accessToken:'   '}});
 check('⑦ 空令牌返回 400', ()=>{ assert.equal(empty.status,400); assert.equal(empty.json.ok,false); });
 
-gate = () => 403;
-const gated = await invoke('/status');
-check('⑧ connection 拒绝时拿不到数据', ()=>{ assert.equal(gated.status,403); });
-gate = () => undefined;
+const gated = await invoke('/status', { peer: { principal: { kind: 'user' } } });
+check('⑧ 非 owner 一律 403', ()=>{ assert.equal(gated.status,403); assert.equal(gated.json.error,'forbidden'); });
 
 const ok = await invoke('/token',{method:'POST',body:{accessToken:TOKEN}});
 check('① 令牌校验通过并回显脱敏令牌', ()=>{ assert.equal(ok.status,200); assert.equal(ok.json.ok,true); assert.equal(ok.json.tokenHint,TOKEN_HINT); });
@@ -277,8 +273,9 @@ check('⑨ 30 天用量按上游限制拆成多个≤7天请求', ()=>{
 check('④ 按小时补齐 24 格', ()=>{ assert.equal(d.usage.bucket,'hour'); assert.equal(d.usage.days.length,24); assert.equal(d.usage.today.quota,200000); assert.equal(d.usage.today.count,5); });
 check('④ 今天用本地日期', ()=>{ const dn=new Date(); const l=`${dn.getFullYear()}-${String(dn.getMonth()+1).padStart(2,'0')}-${String(dn.getDate()).padStart(2,'0')}`; assert.equal(d.usage.today.day,l); });
 check('按模型降序', ()=>{ assert.equal(d.usage.models[0].model,'gpt-5'); assert.equal(d.usage.models[0].quota,150000); });
-check('⑩ 令牌拿到，无限令牌负 remain 归零', ()=>{ assert.equal(d.tokens.length,2); const t=d.tokens.find(x=>x.name==='国模？'); assert.equal(t.unlimited,true); assert.equal(t.remainQuota,0); assert.equal(t.usedQuota,166216); assert.equal(t.status,1); });
+check('⑩ 令牌拿到，无限令牌负 remain 归零', ()=>{ assert.equal(d.tokens.length,2); const t=d.tokens.find(x=>x.name==='国模？'); assert.equal(t.unlimited,true); assert.equal(t.remainQuota,0); assert.equal(t.usedQuota,166216); assert.equal(t.status,1); assert.equal(t.maskedKey,'****'); });
 check('已删除「最近调用」：返回体不再带 logs', ()=>{ assert.equal(d.logs,undefined); assert.equal(d.logsTotal,undefined); });
+check('原始用量明细不进入客户端响应', ()=>{ assert.equal(d.rawRows,undefined); assert.equal(JSON.stringify(d).includes('rawRows'),false); });
 check('充值记录字段', ()=>{ assert.equal(d.topups.length,1); assert.equal(d.topups[0].amountQuota,5000000); assert.equal(d.topups[0].money,10); });
 check('⑤ 正常时 partial 为空', ()=>{ assert.deepEqual(d.partial,[]); });
 check('① 业务请求都带那串令牌', ()=>{ const b=calls.slice(bizFrom).filter(c=>['/api/user/self','/api/data/self','/api/token/','/api/user/topup/self'].includes(c.path)); assert.ok(b.length>=4); assert.ok(b.every(c=>c.auth==='Bearer '+TOKEN), JSON.stringify(b.map(c=>c.path+':'+c.auth))); });
@@ -348,6 +345,7 @@ check('分组倍率接口 500 时回落快照且余额仍在', ()=>{
 breakPricing = false;
 
 check('快照已落盘', ()=>{ assert.ok(fs.existsSync(snapFile)); assert.ok(JSON.parse(fs.readFileSync(snapFile,'utf8')).user.remainingUsd>0); });
+if (process.env.LINKSUB_TEST_HOME) await fsp.copyFile(snapFile, path.join(TMP_HOME, 'render-snapshot.json'));
 const s1 = await invoke('/status');
 check('/status 带回快照', ()=>{ assert.equal(s1.json.configured,true); assert.ok(s1.json.snapshot.user.remainingUsd>0); });
 
@@ -378,21 +376,13 @@ check('兑换码空值：400 且不打上游', ()=>{
 const redeemMethod = await invoke('/redeem');
 check('GET /redeem 返回 405', ()=>{ assert.equal(redeemMethod.status,405); });
 
-// ── 密钥管理：启禁 / 删除的回归（曾出现禁用/删除无响应的问题）──
-const tupd = await invoke('/token-update',{method:'POST',body:{id:1430,status:2}});
-check('禁用密钥：接口成功', ()=>{ assert.equal(tupd.status,200); assert.equal(tupd.json.ok,true); });
-const updWrite = tokenWrites.find(w=>w.op==='update');
-check('禁用密钥：PUT 带 status_only=1（否则上游只回 success 但不改状态）', ()=>{
-  assert.ok(updWrite, '没有发出 update 请求');
-  assert.match(String(updWrite.query), /status_only=1/);
-  assert.equal(updWrite.body.status, 2);
-  assert.equal(updWrite.body.id, 1430);
-});
-const tdel = await invoke('/token-delete',{method:'POST',body:{id:1430}});
-check('删除密钥：接口成功且真的打了上游 DELETE', ()=>{
-  assert.equal(tdel.status,200); assert.equal(tdel.json.ok,true);
-  assert.ok(tokenWrites.some(w=>w.op==='delete' && String(w.id)==='1430'), '没有发出 DELETE 请求');
-});
+// ── 未授权的完整 Key 管理路由必须不存在，且不能触达上游 ──
+const writesBefore = tokenWrites.length;
+for (const route of ['/token-key','/token-create','/token-update','/token-delete']) {
+  const denied = await invoke(route,{method:'POST',body:{id:1430,status:2,name:'fake'}});
+  check(route + ' 对 owner 也返回 404', ()=>{ assert.equal(denied.status,404); assert.equal(denied.json.error,'not-found'); });
+}
+check('Key 管理路由零上游写请求', ()=>{ assert.equal(tokenWrites.length,writesBefore); });
 
 const out = await invoke('/disconnect',{method:'POST'});
 check('清除令牌', ()=>{ assert.equal(out.json.ok,true); assert.equal(fs.existsSync(credFile),false); assert.equal(fs.existsSync(snapFile),false); });
@@ -403,7 +393,7 @@ check('未知子路由 404', ()=>{ assert.equal(nf.status,404); });
 
 globalThis.fetch = realFetch;
 upstream.close();
-await fsp.rm(TMP_HOME,{recursive:true,force:true}).catch(()=>{});
+if (!process.env.LINKSUB_TEST_HOME) await fsp.rm(TMP_HOME,{recursive:true,force:true}).catch(()=>{});
 
 const failed = results.filter(r=>!r.ok);
 console.log('');

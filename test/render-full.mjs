@@ -17,7 +17,11 @@ import { fileURLToPath } from 'node:url';
 /** 插件自己的目录（客户端源码在这里），与 DSH_HOME 无关。 */
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const data = JSON.parse(fs.readFileSync(path.join(process.env.DSH_HOME, 'linksub-usage', 'last-good.json'), 'utf8'));
+const preservedSnapshot = path.join(process.env.DSH_HOME, 'render-snapshot.json');
+const snapshotPath = fs.existsSync(preservedSnapshot)
+  ? preservedSnapshot
+  : path.join(process.env.DSH_HOME, 'linksub-usage', 'last-good.json');
+const data = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
 
 let elementCount = 0;
 /** 每个 hook 槽位：{ value, setter }。按「组件第几次调用」分配，够用。 */
@@ -176,15 +180,14 @@ const missing = mustHave.filter((k) => !content.some((x) => String(x).includes(k
 console.log('\n=== 必需卡片 ===');
 console.log(missing.length === 0 ? '✅ 全部存在: ' + mustHave.join(', ') : '❌ 缺失: ' + missing.join(', '));
 
-// 分组倍率已默认收进「新建密钥」面板，主界面不再常驻，故不再断言其倍率文本可见。
-const featureMust = ['redeem', 'redeemSubmit', 'tokenManage', 'tokenCreate', 'tokenShowKey', 'tokenDisable', 'tokenDelete'];
+// 保留兑换、只读令牌用量和分组资费；完整 Key 管理入口必须全部消失。
+const featureMust = ['redeem', 'redeemSubmit', 'tokenManage', 'tokenMaskedKey', 'modelFees'];
 const featureMissing = featureMust.filter((k) => !content.some((x) => String(x).includes(k)));
-console.log('\n=== 折叠入口 / 密钥管理渲染 ===');
+console.log('\n=== 只读功能渲染 ===');
 console.log(featureMissing.length === 0 ? '✅ 全部可见: ' + featureMust.join(', ') : '❌ 缺失: ' + featureMissing.join(', '));
-// 默认折叠时这些不应出现（模型资费已合进「新建密钥」面板，随面板收起；兑换码已改为常驻展开）。
-const shouldBeHidden = ['groupExpand', 'modelFees'];
-const leaked = shouldBeHidden.filter((k) => content.some((x) => String(x).includes(k)));
-console.log('\n=== 默认折叠确认 ===');
-console.log(leaked.length === 0 ? '✅ 次要面板均已收起' : '❌ 仍然展开: ' + leaked.join(', '));
+const forbidden = ['tokenCreate', 'tokenShowKey', 'tokenDisable', 'tokenDelete', 'tokenCopy', 'tokenFullKey'];
+const leaked = forbidden.filter((k) => content.some((x) => String(x).includes(k)));
+console.log('\n=== 禁用功能确认 ===');
+console.log(leaked.length === 0 ? '✅ 无完整 Key 管理入口' : '❌ 仍然可见: ' + leaked.join(', '));
 
 process.exit(bad.length === 0 && missing.length === 0 && leaked.length === 0 && featureMissing.length === 0 ? 0 : 1);

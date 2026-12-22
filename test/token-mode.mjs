@@ -41,7 +41,7 @@ const TMP_HOME = path.join(os.tmpdir(), 'linksub-token-' + process.pid);
 process.env.DSH_HOME = TMP_HOME;
 const CRED_DIR = path.join(TMP_HOME, 'linksub-usage');
 const CRED_FILE = path.join(CRED_DIR, 'credentials.json');
-const SITE_HOSTS = ['https://linksub.fun', 'https://api.linksub.fun', 'http://api.linksub.fun'];
+const SITE_HOSTS = ['https://linksub.fun', 'https://api.linksub.fun'];
 
 const GOOD = 'good-token-abc123';
 /** 脱敏后应该长这样：前 4 + … + 后 4。 */
@@ -104,7 +104,7 @@ globalThis.fetch = (u, i) => {
 	}
 	const target = SITE_HOSTS.find((h) => s.startsWith(h));
 	if (target !== undefined) return realFetch('http://127.0.0.1:' + port + s.slice(target.length), i);
-	return realFetch(u, i);
+	throw new Error('离线测试拒绝访问未 mock 的地址: ' + s);
 };
 
 await fsp.mkdir(CRED_DIR, { recursive: true, mode: 0o700 });
@@ -114,7 +114,6 @@ const { Service, Context } = await import(CORDIS);
 const plugin = await import('../lib/index.js');
 
 const routes = [];
-let gate = () => undefined;
 class WebServer extends Service {
 	constructor(c) {
 		super(c, 'webServer');
@@ -130,27 +129,17 @@ class WebServer extends Service {
 		return 'http:';
 	}
 }
-class Connection extends Service {
-	constructor(c) {
-		super(c, 'connection');
-	}
-	requestRejection() {
-		return gate();
-	}
-}
 const root = new Context();
 new WebServer(root);
-new Connection(root);
 
 plugin.apply({
 	webServer: root.webServer,
-	get: (k) => (k === 'connection' ? root.connection : undefined),
 	effect: (f) => f(),
 	logger: { info() {}, warn(...a) { console.log('[warn]', ...a); } },
 });
 assert.equal(routes.length, 1);
 
-const invoke = async (p, { method = 'GET', body } = {}) => {
+const invoke = async (p, { method = 'GET', body, peer = { principal: { kind: 'owner' } } } = {}) => {
 	const bytes = body === undefined ? null : Buffer.from(JSON.stringify(body));
 	let sent = false;
 	const req = Object.assign(
@@ -178,7 +167,7 @@ const invoke = async (p, { method = 'GET', body } = {}) => {
 			json = t === undefined ? undefined : JSON.parse(t);
 		},
 	};
-	await routes[0].handler(req, res);
+	await routes[0].handler(req, res, peer);
 	return { status, json };
 };
 
